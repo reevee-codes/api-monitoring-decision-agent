@@ -45,3 +45,14 @@ def init_db() -> None:
 def insert_decision(entry: dict) -> None:
     with sqlite3.connect(_DB_PATH) as conn:
         conn.execute(_INSERT_SQL, entry)
+
+
+def get_recent_decisions(n: int = 20) -> list[dict]:
+    if not _DB_PATH.exists():
+        return []
+    with sqlite3.connect(_DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT * FROM decisions ORDER BY id DESC LIMIT ?", (n,)
+        ).fetchall()
+    return [dict(row) for row in reversed(rows)]

@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>API Monitor</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg:       #0f1117;
+      --surface:  #1a1d27;
+      --border:   #2a2d3e;
+      --text:     #e2e8f0;
+      --muted:    #64748b;
+      --green:    #10b981;
+      --yellow:   #f59e0b;
+      --orange:   #f97316;
+      --red:      #ef4444;
+      --blue:     #6366f1;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: var(--bg); color: var(--text); font-family: ui-monospace, 'Cascadia Code', monospace; min-height: 100vh; }
+
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 16px 28px; border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .logo { font-size: 1rem; font-weight: 700; color: var(--blue); letter-spacing: 0.05em; }
+    .header-right { display: flex; gap: 12px; align-items: center; }
+    .step-pill { background: var(--border); border-radius: 999px; padding: 4px 12px; font-size: 0.75rem; color: var(--muted); }
+    .chaos-pill { background: rgba(239,68,68,0.15); color: var(--red); border-radius: 999px; padding: 4px 12px; font-size: 0.75rem; }
+    .updated { font-size: 0.72rem; color: var(--muted); }
+
+    main { padding: 24px 28px; max-width: 1400px; margin: 0 auto; }
+
+    h2 { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 12px; }
+
+    .section { margin-bottom: 28px; }
+
+    /* Endpoint cards */
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; border-left: 4px solid var(--border); }
+    .card.IGNORE  { border-left-color: var(--green); }
+    .card.RETRY   { border-left-color: var(--yellow); }
+    .card.ALERT   { border-left-color: var(--orange); }
+    .card.ESCALATE{ border-left-color: var(--red); }
+    .card-name { font-size: 0.72rem; color: var(--muted); margin-bottom: 6px; }
+    .card-decision { font-size: 1.1rem; font-weight: 700; }
+    .card-decision.IGNORE   { color: var(--green); }
+    .card-decision.RETRY    { color: var(--yellow); }
+    .card-decision.ALERT    { color: var(--orange); }
+    .card-decision.ESCALATE { color: var(--red); }
+    .card-sub { font-size: 0.72rem; color: var(--muted); margin-top: 6px; }
+
+    /* Trigger button */
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: var(--blue); color: #fff; border: none; border-radius: 8px;
+      padding: 10px 20px; font-size: 0.82rem; cursor: pointer;
+      font-family: inherit; margin-bottom: 28px; transition: opacity .15s;
+    }
+    .btn:hover { opacity: 0.85; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    /* Two-column row */
+    .row { display: grid; grid-template-columns: 260px 1fr; gap: 20px; margin-bottom: 28px; }
+    @media (max-width: 900px) { .row { grid-template-columns: 1fr; } }
+
+    /* Metrics */
+    .metrics { display: flex; flex-direction: column; gap: 10px; }
+    .metric { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; }
+    .metric-label { font-size: 0.75rem; color: var(--muted); }
+    .metric-val { font-size: 1.1rem; font-weight: 700; color: var(--blue); }
+
+    /* Chart */
+    .chart-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+
+    /* Table */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; background: var(--surface); border-radius: 10px; overflow: hidden; }
+    th, td { padding: 10px 14px; text-align: left; font-size: 0.78rem; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover { background: rgba(255,255,255,0.02); }
+
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 5px; font-size: 0.7rem; font-weight: 700; }
+    .badge-IGNORE   { background: rgba(16,185,129,.15);  color: var(--green); }
+    .badge-RETRY    { background: rgba(245,158,11,.15);  color: var(--yellow); }
+    .badge-ALERT    { background: rgba(249,115,22,.15);  color: var(--orange); }
+    .badge-ESCALATE { background: rgba(239,68,68,.15);   color: var(--red); }
+    .src-llm      { color: var(--blue); font-size: 0.7rem; }
+    .src-fallback { color: var(--muted); font-size: 0.7rem; }
+  </style>
+</head>
+<body>
+
+<header>
+  <span class="logo">⬡ API Monitor</span>
+  <div class="header-right">
+    <span id="chaos-pill" class="chaos-pill" style="display:none"></span>
+    <span id="step-pill" class="step-pill">Step —</span>
+    <span id="updated" class="updated">connecting…</span>
+  </div>
+</header>
+
+<main>
+
+  <div class="section">
+    <h2>Endpoint Status</h2>
+    <div class="cards" id="cards">
+      <div class="card"><div class="card-name">loading…</div></div>
+    </div>
+  </div>
+
+  <button class="btn" id="run-btn" onclick="triggerStep()">▶ Run Check Now</button>
+
+  <div class="row">
+    <div>
+      <h2>Metrics</h2>
+      <div class="metrics" id="metrics">
+        <div class="metric"><span class="metric-label">—</span><span class="metric-val">—</span></div>
+      </div>
+    </div>
+    <div>
+      <h2>Confidence Over Time</h2>
+      <div class="chart-card">
+        <canvas id="chart" height="160"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>Recent Decisions</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Time</th><th>Endpoint</th><th>Status</th>
+            <th>Decision</th><th>Confidence</th><th>Source</th><th>Latency</th>
+          </tr>
+        </thead>
+        <tbody id="history-body"><tr><td colspan="7" style="color:var(--muted)">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+</main>
+
+<script>
+  const chart = new Chart(document.getElementById('chart'), {
+    type: 'line',
+    data: {
+      labels: [],
+      datasets: [{
+        label: 'Confidence',
+        data: [],
+        borderColor: '#6366f1',
+        backgroundColor: 'rgba(99,102,241,0.08)',
+        tension: 0.35,
+        fill: true,
+        pointRadius: 3,
+        pointBackgroundColor: '#6366f1',
+      }]
+    },
+    options: {
+      responsive: true,
+      plugins: { legend: { display: false } },
+      scales: {
+        y: { min: 0, max: 1, ticks: { color: '#64748b', stepSize: 0.25 }, grid: { color: '#2a2d3e' } },
+        x: { ticks: { color: '#64748b', maxTicksLimit: 8 }, grid: { display: false } }
+      }
+    }
+  });
+
+  function decisionClass(d) {
+    return { IGNORE: 'IGNORE', RETRY: 'RETRY', ALERT: 'ALERT', ESCALATE: 'ESCALATE' }[d] || '';
+  }
+
+  async function refresh() {
+    try {
+      const [status, history, metrics] = await Promise.all([
+        fetch('/status').then(r => r.json()),
+        fetch('/history?n=15').then(r => r.json()),
+        fetch('/metrics').then(r => r.json()),
+      ]);
+
+      document.getElementById('step-pill').textContent = `Step ${status.current_step}`;
+
+      const chaosPill = document.getElementById('chaos-pill');
+      if (status.chaos_scenario && status.chaos_scenario !== 'none') {
+        chaosPill.textContent = `chaos: ${status.chaos_scenario}`;
+        chaosPill.style.display = '';
+      }
+
+      // Cards
+      document.getElementById('cards').innerHTML = status.endpoints.map(ep => `
+        <div class="card ${decisionClass(ep.last_decision)}">
+          <div class="card-name">${ep.name}</div>
+          <div class="card-decision ${decisionClass(ep.last_decision)}">${ep.last_decision}</div>
+          <div class="card-sub">${ep.last_status} · ${ep.latency_ms.toFixed(0)}ms</div>
+          <div class="card-sub">ok:${ep.ok_count} err:${ep.error_count} to:${ep.timeout_count}</div>
+        </div>
+      `).join('');
+
+      // Metrics
+      document.getElementById('metrics').innerHTML = [
+        ['Accuracy',     (metrics.accuracy  * 100).toFixed(1) + '%'],
+        ['Precision',    metrics.precision.toFixed(2)],
+        ['Recall',       metrics.recall.toFixed(2)],
+        ['Avg LLM lat',  metrics.avg_llm_latency_ms.toFixed(0) + 'ms'],
+        ['LLM / Total',  `${metrics.llm_decisions} / ${metrics.total_decisions}`],
+      ].map(([label, val]) => `
+        <div class="metric">
+          <span class="metric-label">${label}</span>
+          <span class="metric-val">${val}</span>
+        </div>
+      `).join('');
+
+      // History table
+      document.getElementById('history-body').innerHTML = history.length
+        ? history.map(r => `
+          <tr>
+            <td style="color:var(--muted)">${new Date(r.ts).toLocaleTimeString()}</td>
+            <td>${r.endpoint_name}</td>
+            <td>${r.last_status}</td>
+            <td><span class="badge badge-${r.decision}">${r.decision}</span></td>
+            <td>${(r.confidence * 100).toFixed(0)}%</td>
+            <td><span class="${r.source === 'llm' ? 'src-llm' : 'src-fallback'}">${r.source}</span></td>
+            <td style="color:var(--muted)">${r.latency_ms.toFixed(0)}ms</td>
+          </tr>
+        `).join('')
+        : '<tr><td colspan="7" style="color:var(--muted)">No decisions yet — run a check.</td></tr>';
+
+      // Chart
+      if (history.length > 0) {
+        const sorted = [...history].reverse();
+        chart.data.labels = sorted.map(r => `${r.endpoint_name} #${r.step}`);
+        chart.data.datasets[0].data = sorted.map(r => r.confidence);
+        chart.update('none');
+      }
+
+      document.getElementById('updated').textContent = `updated ${new Date().toLocaleTimeString()}`;
+    } catch (e) {
+      document.getElementById('updated').textContent = `error: ${e.message}`;
+    }
+  }
+
+  async function triggerStep() {
+    const btn = document.getElementById('run-btn');
+    btn.disabled = true;
+    btn.textContent = '⏳ Running…';
+    try {
+      await fetch('/trigger', { method: 'POST' });
+      await refresh();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '▶ Run Check Now';
+    }
+  }
+
+  refresh();
+  setInterval(refresh, 5000);
+</script>
+</body>
+</html>

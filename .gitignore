@@ -73,3 +73,12 @@ coverage.xml
 
 # Windows
 Thumbs.db
+
+# Project runtime data — generated, not source
+data/
+logs/
+reports/
+
+# Environment / secrets
+.env
+*.env

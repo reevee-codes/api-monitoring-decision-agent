@@ -18,7 +18,7 @@ class EvalRecord:
     llm_latency_ms: float
 
 
-def generate_report(records: list[EvalRecord]) -> str:
+def generate_report(records: list[EvalRecord], scenario: str = "none") -> str:
     if not records:
         return "No evaluation data."
 
@@ -36,8 +36,12 @@ def generate_report(records: list[EvalRecord]) -> str:
     llm_latencies = [r.llm_latency_ms for r in records if r.source == "llm"]
     avg_latency = sum(llm_latencies) / len(llm_latencies) if llm_latencies else 0.0
 
+    alert_steps = [r.step for r in records if r.agent_decision in ("ALERT", "ESCALATE")]
+    first_alert = f"step {min(alert_steps)}" if alert_steps else "never"
+
     lines = [
         "=== EVALUATION REPORT ===",
+        f"Chaos scenario: {scenario}",
         f"Total decisions: {total}  |  LLM: {llm_count}  |  Fallback: {total - llm_count}",
         "",
         "Agent vs Ground Truth:",
@@ -50,6 +54,7 @@ def generate_report(records: list[EvalRecord]) -> str:
         f"  Agreement: {vs_rule_agr:.1%}",
         f"  Disagreements: {', '.join(vs_rule_dis) if vs_rule_dis else 'none'}",
         "",
+        f"Time to first ALERT/ESCALATE: {first_alert}",
         f"Avg LLM latency: {avg_latency:.0f}ms  |  Avg cost/decision: $0.0000 (tracking TBD)",
     ]
     return "\n".join(lines)

@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 import openai
 
+from chaos.injector import ChaosInjector
 from decision.llm_decision import llm_decide
 from environment_async import CheckResult, check_all_endpoints
 from eval.ground_truth import ground_truth, rule_decide
@@ -22,10 +23,18 @@ class EndpointState:
     timeout_count: int = 0
     last_status: str = "UNKNOWN"
     last_latency_ms: float = 0.0
+    last_decision: str = "UNKNOWN"
 
 
 class Agent:
-    def __init__(self, endpoints: list[dict], goal: str = "all endpoints healthy"):
+    def __init__(
+        self,
+        endpoints: list[dict],
+        goal: str = "all endpoints healthy",
+        injector: ChaosInjector | None = None,
+        chaos_scenario: str = "none",
+        max_steps: int | None = 10,
+    ) -> None:
         self.goal = goal
         self.step = 0
         self.states: dict[str, EndpointState] = {
@@ -33,12 +42,17 @@ class Agent:
             for ep in endpoints
         }
         self._endpoints = endpoints
+        self._injector = injector
+        self._chaos_scenario = chaos_scenario
+        self._max_steps = max_steps
         self._eval_records: list[EvalRecord] = []
         init_db()
 
     async def observe(self) -> list[CheckResult]:
         self.step += 1
         results = await check_all_endpoints(self._endpoints)
+        if self._injector:
+            results = [self._injector.inject(r, self.step) for r in results]
         for r in results:
             s = self.states[r.name]
             s.last_status = r.status
@@ -102,10 +116,11 @@ class Agent:
             return {"decision": "RETRY", "incident_type": "TIMEOUT_INSTABILITY", "confidence": 1.0}
         return {"decision": "IGNORE", "incident_type": "HEALTHY", "confidence": 1.0}
 
-    def act(self, decisions: dict[str, dict]) -> bool:
+    def act(self, decisions: dict[str, dict]) -> None:
         ts = datetime.now(timezone.utc).isoformat()
         for name, d in decisions.items():
             s = self.states[name]
+            s.last_decision = d["decision"]
             tag = "" if d["decision"] in ("IGNORE", "RETRY") else f"  *** {d['decision']} ***"
             fallback_note = f"  ({d['fallback_reason']})" if d.get("fallback_reason") else ""
             print(
@@ -141,21 +156,42 @@ class Agent:
                 llm_latency_ms=d["llm_latency_ms"],
             ))
 
-        return self.step >= 10
+    async def run_step(self) -> dict[str, dict]:
+        """Single observe-decide-act cycle. Used by API trigger and background loop."""
+        results = await self.observe()
+        decisions = await self.decide(results)
+        self.act(decisions)
+        return decisions
+
+    def get_state_summary(self) -> dict:
+        return {
+            "current_step": self.step,
+            "chaos_scenario": self._chaos_scenario,
+            "endpoints": [
+                {
+                    "name": s.name,
+                    "last_status": s.last_status,
+                    "last_decision": s.last_decision,
+                    "latency_ms": s.last_latency_ms,
+                    "ok_count": s.ok_count,
+                    "error_count": s.error_count,
+                    "timeout_count": s.timeout_count,
+                }
+                for s in self.states.values()
+            ],
+        }
 
     async def run(self) -> None:
         print(f"[AGENT] Monitoring {len(self.states)} endpoints — goal: {self.goal}\n")
         while True:
             print(f"--- Step {self.step + 1} ---")
-            results = await self.observe()
-            decisions = await self.decide(results)
-            done = self.act(decisions)
+            await self.run_step()
             print()
-            if done:
+            if self._max_steps is not None and self.step >= self._max_steps:
                 print(f"[AGENT] Finished after {self.step} steps.")
                 break
             await asyncio.sleep(3)
-        report_text = generate_report(self._eval_records)
+        report_text = generate_report(self._eval_records, scenario=self._chaos_scenario)
         print()
         print(report_text)
         saved = save_report(report_text)
